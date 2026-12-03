@@ -70,9 +70,7 @@
         sortable
       >
         <template #body="{ data: o }">
-          <div class="tw-inline-flex">
-            <VcStatus :variant="statusVariant(o.status)">{{ o.status }}</VcStatus>
-          </div>
+          <VcStatus :variant="statusVariant(o.status)">{{ o.status }}</VcStatus>
         </template>
       </VcColumn>
       <VcColumn

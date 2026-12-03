@@ -11,7 +11,6 @@ import { registerReturnsCounter } from "./menuCounter";
 useExtensionPoint("orders-details-toolbar").add({
   id: "returns-create-return",
   priority: 6,
-  component: markRaw({ render: () => null }),
   meta: {
     title: "RETURNS.PAGES.LIST.TOOLBAR.CREATE",
     icon: "lucide-arrow-left-right",
