@@ -25,7 +25,7 @@ useExtensionPoint("orders-details-toolbar").add({
 // (shown with return:read; not on a new order).
 registerExternalWidget({
   id: "ReturnsOrderReturns",
-  title: "Returns",
+  title: "RETURNS.WIDGETS.RETURNS",
   component: markRaw(OrderReturnsWidget),
   targetBlades: ["OrdersDetails"],
   isVisible: (blade) => !!blade?.param && usePermissions().hasAccess("return:read"),
