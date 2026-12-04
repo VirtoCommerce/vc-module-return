@@ -63,9 +63,7 @@
         always-visible
       >
         <template #body="{ data: r }">
-          <div class="tw-inline-flex">
-            <VcStatus :variant="statusVariant(r.status)">{{ statusLabel(r.status) }}</VcStatus>
-          </div>
+          <VcStatus :variant="statusVariant(r.status)">{{ statusLabel(r.status) }}</VcStatus>
         </template>
       </VcColumn>
       <VcColumn
@@ -110,8 +108,8 @@ import {
   useFunctions,
   useLatestRequest,
   useTableSearch,
-  type GlobalFilterConfig,
   type IBladeToolbar,
+  type SearchBarField,
   type SearchBarView,
 } from "@vc-shell/framework";
 import { VcBlade, VcColumn, VcDataTable, VcStatus } from "@vc-shell/framework/ui";
@@ -191,28 +189,28 @@ if (!orderId.value) {
     .catch(() => undefined);
 }
 
-// the search bar takes toggle fields, which vc-shell 2.13 does not yet type in GlobalFilterConfig
-const globalFilters = computed(
-  () =>
-    [
-      {
-        id: "statuses",
-        label: t("RETURNS.PAGES.LIST.FILTERS.STATUS"),
-        filter: { options: statuses.value.map((s) => ({ value: s, label: statusLabel(s) })), multiple: true },
-      },
-      stores.value.length > 1 && {
-        id: "storeId",
-        label: t("RETURNS.PAGES.LIST.FILTERS.STORE"),
-        filter: { options: stores.value.map((x) => ({ value: x.id!, label: x.name ?? x.id! })) },
-      },
-      {
-        id: "createdDate",
-        label: t("RETURNS.PAGES.LIST.COLUMNS.CREATED_DATE"),
-        filter: { range: ["startDate", "endDate"] },
-      },
-      { id: "submittedOnly", label: t("RETURNS.PAGES.LIST.FILTERS.SUBMITTED_ONLY"), filter: { toggle: true } },
-    ].filter(Boolean) as unknown as GlobalFilterConfig[],
-);
+const globalFilters = computed<SearchBarField[]>(() => [
+  {
+    id: "statuses",
+    label: t("RETURNS.PAGES.LIST.FILTERS.STATUS"),
+    filter: { options: statuses.value.map((s) => ({ value: s, label: statusLabel(s) })), multiple: true },
+  },
+  ...(stores.value.length > 1
+    ? [
+        {
+          id: "storeId",
+          label: t("RETURNS.PAGES.LIST.FILTERS.STORE"),
+          filter: { options: stores.value.map((x) => ({ value: x.id!, label: x.name ?? x.id! })) },
+        },
+      ]
+    : []),
+  {
+    id: "createdDate",
+    label: t("RETURNS.PAGES.LIST.COLUMNS.CREATED_DATE"),
+    filter: { range: ["startDate", "endDate"] },
+  },
+  { id: "submittedOnly", label: t("RETURNS.PAGES.LIST.FILTERS.SUBMITTED_ONLY"), filter: { toggle: true } },
+]);
 
 // the returns desk's daily queue: returns buyers have submitted that nobody has decided on yet
 const searchViews = computed<SearchBarView[]>(() =>
