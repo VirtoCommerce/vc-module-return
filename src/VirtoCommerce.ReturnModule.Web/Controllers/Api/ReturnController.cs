@@ -21,7 +21,7 @@ namespace VirtoCommerce.ReturnModule.Web.Controllers.Api
     public class ReturnController : Controller
     {
         // One page of the returns list; a search is not an export.
-        protected const int MaxSearchTake = 100;
+        protected virtual int MaxSearchTake => 100;
 
         private readonly IReturnSearchService _returnSearchService;
         private readonly IReturnService _returnService;
@@ -160,6 +160,13 @@ namespace VirtoCommerce.ReturnModule.Web.Controllers.Api
                 KeepDecisions(orderReturn, storedReturn);
                 KeepStoredSnapshots(orderReturn, storedReturn);
 
+                // Again with the order lines as stored: a line posted on another order line must not make room
+                // for a second line on its own.
+                errors.AddRange(ValidateLines(orderReturn));
+            }
+
+            if (errors.Count == 0)
+            {
                 // The order as stored, not as posted: the body could carry any quantities it likes.
                 var order = string.IsNullOrEmpty(orderReturn.OrderId) ? null : await _orderService.GetNoCloneAsync(orderReturn.OrderId);
                 await KeepPricesForCurrentUser(orderReturn, storedReturn, order);
@@ -435,21 +442,30 @@ namespace VirtoCommerce.ReturnModule.Web.Controllers.Api
         // A return whose order is gone is judged as an order of its store would be.
         protected virtual Task<bool> CanReadPrices(Return orderReturn, CustomerOrder order)
         {
-            return _orderDataProtectionService.CanReadPricesAsync(order ?? new CustomerOrder { Id = orderReturn.OrderId, StoreId = orderReturn.StoreId });
+            if (order == null)
+            {
+                order = AbstractTypeFactory<CustomerOrder>.TryCreateInstance();
+                order.Id = orderReturn.OrderId;
+                order.StoreId = orderReturn.StoreId;
+            }
+
+            return _orderDataProtectionService.CanReadPricesAsync(order);
         }
 
         // What a return was raised for is fixed once it exists: its order, its number, and for each line the
         // order line and product it returns. An edit changes what is asked, not what it is asked about.
+        // A new return is numbered by the save and takes its order number from the order.
         private static void KeepStoredSnapshots(Return orderReturn, Return storedReturn)
         {
+            orderReturn.Number = storedReturn?.Number;
+            orderReturn.OrderNumber = storedReturn?.OrderNumber;
+
             if (storedReturn == null)
             {
                 return;
             }
 
-            orderReturn.Number = storedReturn.Number;
             orderReturn.OrderId = storedReturn.OrderId;
-            orderReturn.OrderNumber = storedReturn.OrderNumber;
 
             foreach (var lineItem in orderReturn.LineItems)
             {

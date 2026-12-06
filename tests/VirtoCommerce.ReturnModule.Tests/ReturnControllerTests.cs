@@ -231,6 +231,39 @@ public class ReturnControllerTests
     }
 
     [Fact]
+    public async Task UpdateReturn_LineMovedAwayToMakeRoomForASecondLineOnItsOrderLine_IsRefused()
+    {
+        // The line is put back on its stored order line, so the new one would make two lines for it.
+        _storedReturn = NewReturn(ReturnStatus.New);
+
+        var edited = NewReturn(ReturnStatus.New);
+        edited.LineItems.Single().OrderLineItemId = "order-line-2";
+        edited.LineItems.Add(new ReturnLineItem { OrderLineItemId = OrderLineItemId, Quantity = 2 });
+
+        var result = await _controller.UpdateReturn(edited);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Empty(_saved);
+    }
+
+    [Fact]
+    public async Task UpdateReturn_NewReturnNumberAndOrderNumberSent_AreLeftToTheSave()
+    {
+        var created = NewReturn(ReturnStatus.New);
+        created.Id = null;
+        created.LineItems.Single().Id = null;
+        created.Number = "{{forged}}";
+        created.OrderNumber = "ORD-forged";
+
+        var result = await _controller.UpdateReturn(created);
+
+        Assert.IsType<OkObjectResult>(result);
+        var saved = Assert.Single(_saved);
+        Assert.Null(saved.Number);
+        Assert.Null(saved.OrderNumber);
+    }
+
+    [Fact]
     public async Task UpdateReturn_UndecidedLinePrice_CanBeCorrectedByWhoeverReadsPrices()
     {
         _storedReturn = NewReturn(ReturnStatus.Requested, itemState: ReturnItemState.Requested, price: 10);
