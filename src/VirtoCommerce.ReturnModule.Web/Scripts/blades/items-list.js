@@ -24,11 +24,12 @@ angular.module('virtoCommerce.returnModule')
                 if (blade.editMode) {
                     returns.get({ id: blade.currentEntity.id },
                         (result) => {
+                            // A line keeps the name and SKU it was raised with; the order comes only to those who may read orders.
                             result.lineItems.forEach(item => {
-                                var orderItem = result.order.items.find(x => x.id === item.orderLineItemId);
+                                var orderItem = result.order ? result.order.items.find(x => x.id === item.orderLineItemId) : null;
 
-                                item.name = orderItem.name;
-                                item.sku = orderItem.sku;
+                                item.name = item.name || (orderItem && orderItem.name);
+                                item.sku = item.sku || (orderItem && orderItem.sku);
                             });
 
                             // A requested return, or one raised here as New, is waiting for a decision.

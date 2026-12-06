@@ -11,7 +11,7 @@ angular.module('virtoCommerce.returnModule')
 
                     total = Math.round((total + Number.EPSILON) * 100) / 100;
 
-                    $scope.total = total + " " + orderReturn.order.currency;
+                    $scope.total = orderReturn.order ? total + " " + orderReturn.order.currency : total;
                 }
             });
 
