@@ -1,16 +1,20 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
 using VirtoCommerce.OrdersModule.Core.Model;
 using VirtoCommerce.OrdersModule.Core.Services;
+using VirtoCommerce.Platform.Core;
 using VirtoCommerce.Platform.Core.Common;
 using VirtoCommerce.Platform.Core.Settings;
 using VirtoCommerce.ReturnModule.Core;
 using VirtoCommerce.ReturnModule.Core.Models;
+using VirtoCommerce.ReturnModule.Core.Models.Search;
 using VirtoCommerce.ReturnModule.Core.Services;
 using VirtoCommerce.ReturnModule.Data.Repositories;
 using VirtoCommerce.ReturnModule.Data.Services;
@@ -34,6 +38,9 @@ public class ReturnControllerTests
     };
 
     private readonly Mock<ICustomerOrderService> _orderService = new();
+    private readonly Mock<ICustomerOrderDataProtectionService> _orderDataProtectionService = new();
+    private readonly Mock<IReturnSearchService> _returnSearchService = new();
+    private bool _canReadPrices = true;
     private readonly Mock<ISettingsManager> _settingsManager = new();
     private readonly Dictionary<string, int> _held = new();
     private readonly List<Return> _saved = [];
@@ -64,14 +71,236 @@ public class ReturnControllerTests
             .Setup(x => x.GetObjectSettingAsync(ModuleConstants.Settings.General.OrderStatus.Name, null, null))
             .ReturnsAsync(new ObjectSettingEntry(ModuleConstants.Settings.General.OrderStatus));
 
+        _orderDataProtectionService
+            .Setup(x => x.CanReadPricesAsync(It.IsAny<CustomerOrder>()))
+            .ReturnsAsync(() => _canReadPrices);
+
+        _orderDataProtectionService
+            .Setup(x => x.GetAsync(It.IsAny<IList<string>>(), It.IsAny<string>(), It.IsAny<bool>()))
+            .ReturnsAsync([new CustomerOrder { Id = "order-1", Number = "ORD-1", Items = [new LineItem { Id = OrderLineItemId, Quantity = 2 }] }]);
+
+        _returnSearchService
+            .Setup(x => x.SearchAsync(It.IsAny<ReturnSearchCriteria>(), It.IsAny<bool>()))
+            .ReturnsAsync(() => new ReturnSearchResult { TotalCount = 1, Results = [_storedReturn] });
+
         _controller = new ReturnController(
-            Mock.Of<IReturnSearchService>(),
+            _returnSearchService.Object,
             _returnService.Object,
             _returnFlowService.Object,
             new ReturnStateProvider(),
             _quantityService.Object,
             _orderService.Object,
-            _settingsManager.Object);
+            _settingsManager.Object,
+            _orderDataProtectionService.Object);
+
+        SignIn();
+    }
+
+    [Fact]
+    public async Task SearchReturns_WithoutOrderRead_DoesNotEmbedTheOrder()
+    {
+        _storedReturn = NewReturn(ReturnStatus.Requested);
+
+        var result = await SearchReturns(new ReturnSearchCriteria { ResponseGroup = ReturnResponseGroup.WithOrders.ToString() });
+
+        Assert.Null(Assert.Single(result.Results).Order);
+    }
+
+    [Fact]
+    public async Task SearchReturns_WithOrderRead_EmbedsTheOrderTheOrdersModuleProtects()
+    {
+        SignIn(OrdersModule.Core.ModuleConstants.Security.Permissions.Read);
+        _storedReturn = NewReturn(ReturnStatus.Requested);
+
+        var result = await SearchReturns(new ReturnSearchCriteria { ResponseGroup = ReturnResponseGroup.WithOrders.ToString() });
+
+        Assert.Equal("ORD-1", Assert.Single(result.Results).Order?.Number);
+    }
+
+    [Fact]
+    public async Task SearchReturns_WithoutResponseGroup_DoesNotEmbedTheOrder()
+    {
+        SignIn(OrdersModule.Core.ModuleConstants.Security.Permissions.Read);
+        _storedReturn = NewReturn(ReturnStatus.Requested);
+
+        var result = await SearchReturns(new ReturnSearchCriteria());
+
+        Assert.Null(Assert.Single(result.Results).Order);
+        _returnSearchService.Verify(x => x.SearchAsync(
+            It.Is<ReturnSearchCriteria>(c => c.ResponseGroup == ReturnResponseGroup.None.ToString()), true));
+    }
+
+    [Fact]
+    public async Task SearchReturns_WithoutReadPrices_ClearsLinePrices()
+    {
+        _canReadPrices = false;
+        _storedReturn = NewReturn(ReturnStatus.Requested, price: 10);
+
+        var result = await SearchReturns(new ReturnSearchCriteria());
+
+        Assert.Equal(0, Assert.Single(Assert.Single(result.Results).LineItems).Price);
+    }
+
+    [Fact]
+    public async Task SearchReturns_WithReadPrices_KeepsLinePrices()
+    {
+        _storedReturn = NewReturn(ReturnStatus.Requested, price: 10);
+
+        var result = await SearchReturns(new ReturnSearchCriteria());
+
+        Assert.Equal(10, Assert.Single(Assert.Single(result.Results).LineItems).Price);
+    }
+
+    [Fact]
+    public async Task SearchReturns_LargeTake_IsCapped()
+    {
+        _storedReturn = NewReturn(ReturnStatus.Requested);
+
+        await SearchReturns(new ReturnSearchCriteria { Take = 100_000 });
+
+        _returnSearchService.Verify(x => x.SearchAsync(It.Is<ReturnSearchCriteria>(c => c.Take == 100), true));
+    }
+
+    [Fact]
+    public async Task GetReturnById_WithoutOrderRead_DoesNotEmbedTheOrder()
+    {
+        _storedReturn = NewReturn(ReturnStatus.Requested);
+
+        var result = await GetReturnById();
+
+        Assert.Null(result.Order);
+        Assert.Equal(2, Assert.Single(result.LineItems).AvailableQuantity);
+    }
+
+    [Fact]
+    public async Task GetReturnById_WithOrderRead_EmbedsTheOrderTheOrdersModuleProtects()
+    {
+        SignIn(OrdersModule.Core.ModuleConstants.Security.Permissions.Read);
+        _storedReturn = NewReturn(ReturnStatus.Requested);
+
+        var result = await GetReturnById();
+
+        Assert.Equal("ORD-1", result.Order?.Number);
+    }
+
+    [Fact]
+    public async Task GetReturnById_WithoutReadPrices_ClearsLinePrices()
+    {
+        _canReadPrices = false;
+        _storedReturn = NewReturn(ReturnStatus.Requested, price: 10);
+
+        var result = await GetReturnById();
+
+        Assert.Equal(0, Assert.Single(result.LineItems).Price);
+    }
+
+    [Fact]
+    public async Task UpdateReturn_DecidedLineMovedToAnotherOrderLine_KeepsWhatItWasRaisedFor()
+    {
+        _storedReturn = NewReturn(ReturnStatus.Approved, approvedQuantity: 2, itemState: ReturnItemState.Approved, price: 10);
+        _storedReturn.Number = "RET-1";
+        _storedReturn.OrderNumber = "ORD-1";
+        var storedLine = _storedReturn.LineItems.Single();
+        storedLine.ProductId = "product-1";
+        storedLine.Sku = "SKU-1";
+        storedLine.OrderedQuantity = 2;
+
+        var edited = NewReturn(ReturnStatus.Approved, approvedQuantity: 2, itemState: ReturnItemState.Approved, price: 999);
+        edited.Number = "{{forged}}";
+        edited.OrderId = "order-2";
+        edited.OrderNumber = "ORD-2";
+        var editedLine = edited.LineItems.Single();
+        editedLine.OrderLineItemId = "order-line-2";
+        editedLine.ProductId = "product-2";
+        editedLine.Sku = "SKU-2";
+        editedLine.OrderedQuantity = 5;
+
+        var result = await _controller.UpdateReturn(edited);
+
+        Assert.IsType<OkObjectResult>(result);
+        var saved = Assert.Single(_saved);
+        Assert.Equal("RET-1", saved.Number);
+        Assert.Equal("order-1", saved.OrderId);
+        Assert.Equal("ORD-1", saved.OrderNumber);
+        var lineItem = Assert.Single(saved.LineItems);
+        Assert.Equal(OrderLineItemId, lineItem.OrderLineItemId);
+        Assert.Equal("product-1", lineItem.ProductId);
+        Assert.Equal("SKU-1", lineItem.Sku);
+        Assert.Equal(2, lineItem.OrderedQuantity);
+        Assert.Equal(10, lineItem.Price);
+    }
+
+    [Fact]
+    public async Task UpdateReturn_LineMovedAwayToMakeRoomForASecondLineOnItsOrderLine_IsRefused()
+    {
+        // The line is put back on its stored order line, so the new one would make two lines for it.
+        _storedReturn = NewReturn(ReturnStatus.New);
+
+        var edited = NewReturn(ReturnStatus.New);
+        edited.LineItems.Single().OrderLineItemId = "order-line-2";
+        edited.LineItems.Add(new ReturnLineItem { OrderLineItemId = OrderLineItemId, Quantity = 2 });
+
+        var result = await _controller.UpdateReturn(edited);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Empty(_saved);
+    }
+
+    [Fact]
+    public async Task UpdateReturn_NewReturnNumberAndOrderNumberSent_AreLeftToTheSave()
+    {
+        var created = NewReturn(ReturnStatus.New);
+        created.Id = null;
+        created.LineItems.Single().Id = null;
+        created.Number = "{{forged}}";
+        created.OrderNumber = "ORD-forged";
+
+        var result = await _controller.UpdateReturn(created);
+
+        Assert.IsType<OkObjectResult>(result);
+        var saved = Assert.Single(_saved);
+        Assert.Null(saved.Number);
+        Assert.Null(saved.OrderNumber);
+    }
+
+    [Fact]
+    public async Task UpdateReturn_UndecidedLinePrice_CanBeCorrectedByWhoeverReadsPrices()
+    {
+        _storedReturn = NewReturn(ReturnStatus.Requested, itemState: ReturnItemState.Requested, price: 10);
+
+        var edited = NewReturn(ReturnStatus.Requested, itemState: ReturnItemState.Requested, price: 8);
+
+        await _controller.UpdateReturn(edited);
+
+        Assert.Equal(8, Assert.Single(Assert.Single(_saved).LineItems).Price);
+    }
+
+    [Fact]
+    public async Task UpdateReturn_WithoutReadPrices_KeepsTheStoredPrice()
+    {
+        // Such a caller was sent a price of 0; saving it back must not wipe the price.
+        _canReadPrices = false;
+        _storedReturn = NewReturn(ReturnStatus.Requested, itemState: ReturnItemState.Requested, price: 10);
+
+        var edited = NewReturn(ReturnStatus.Requested, itemState: ReturnItemState.Requested, price: 0);
+
+        await _controller.UpdateReturn(edited);
+
+        Assert.Equal(10, Assert.Single(Assert.Single(_saved).LineItems).Price);
+    }
+
+    [Fact]
+    public async Task UpdateReturn_NewLineWithoutReadPrices_LeavesThePriceToTheOrder()
+    {
+        _canReadPrices = false;
+
+        var created = NewReturn(ReturnStatus.New, price: 999);
+        created.Id = null;
+        created.LineItems.Single().Id = null;
+
+        await _controller.UpdateReturn(created);
+
+        Assert.Equal(0, Assert.Single(Assert.Single(_saved).LineItems).Price);
     }
 
     [Fact]
@@ -602,6 +831,32 @@ public class ReturnControllerTests
         Assert.IsType(expected, result.Result);
     }
 
+    private void SignIn(params string[] permissions)
+    {
+        var identity = new ClaimsIdentity(
+            permissions.Select(x => new Claim(PlatformConstants.Security.Claims.PermissionClaimType, x)),
+            authenticationType: "Test");
+
+        _controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(identity) },
+        };
+    }
+
+    private async Task<ReturnSearchResult> SearchReturns(ReturnSearchCriteria criteria)
+    {
+        var result = await _controller.SearchReturns(criteria);
+
+        return Assert.IsType<ReturnSearchResult>(Assert.IsType<OkObjectResult>(result.Result).Value);
+    }
+
+    private async Task<Return> GetReturnById()
+    {
+        var result = await _controller.GetReturnById(ReturnId);
+
+        return Assert.IsType<Return>(Assert.IsType<OkObjectResult>(result.Result).Value);
+    }
+
     private async Task<string[]> GetAvailableStatuses()
     {
         var result = await _controller.GetAvailableStatuses(ReturnId);
@@ -609,7 +864,7 @@ public class ReturnControllerTests
         return Assert.IsType<string[]>(Assert.IsType<OkObjectResult>(result.Result).Value);
     }
 
-    private static Return NewReturn(string status, int approvedQuantity = 0, string itemState = null)
+    private static Return NewReturn(string status, int approvedQuantity = 0, string itemState = null, decimal price = 0)
     {
         return new Return
         {
@@ -625,6 +880,7 @@ public class ReturnControllerTests
                     Quantity = 2,
                     ApprovedQuantity = approvedQuantity,
                     ItemState = itemState,
+                    Price = price,
                 },
             ],
         };

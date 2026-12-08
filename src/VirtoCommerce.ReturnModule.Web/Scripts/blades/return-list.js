@@ -36,14 +36,9 @@ angular.module('virtoCommerce.returnModule')
 
                         if (Array.isArray(data.results) && data.results.length) {
                             _.each(data.results, (orderReturn) => {
-                                if (orderReturn.order) {
-                                    orderReturn.orderNumber = orderReturn.order.number ?? '';
-                                    orderReturn.customerName = orderReturn.order.customerName ?? '';
-                                }
-                                else {
-                                    orderReturn.orderNumber = '';
-                                    orderReturn.customerName = '';
-                                }
+                                // The return's own copies first: the order comes only to those who may read orders.
+                                orderReturn.orderNumber = orderReturn.orderNumber || (orderReturn.order && orderReturn.order.number) || '';
+                                orderReturn.customerName = orderReturn.customerName || (orderReturn.order && orderReturn.order.customerName) || '';
 
                                 orderReturn.itemsCount = orderReturn.lineItems.length ?? 0;
                             });

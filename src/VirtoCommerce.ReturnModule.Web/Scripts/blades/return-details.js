@@ -18,12 +18,17 @@ angular.module('virtoCommerce.returnModule')
             blade.refresh = () => {
                 returns.get({ id: blade.currentEntityId },
                     (data) => {
+                        // The return's own copies first: the order comes only to those who may read orders.
+                        data.orderNumber = data.orderNumber || (data.order && data.order.number);
+                        data.customerName = data.customerName || (data.order && data.order.customerName);
+                        data.customerId = data.customerId || (data.order && data.order.customerId);
+
                         blade.currentEntity = data;
                         blade.originalEntity = angular.copy(blade.currentEntity);
 
-                        $translate('return.blades.return-details.title', { number: data.number }).then((translationResult) => {
-                            blade.title = translationResult;
-                        });
+                        // The number is a value of the title, never part of the translated text.
+                        blade.title = 'return.blades.return-details.title';
+                        blade.titleValues = { number: data.number };
 
                         blade.isLoading = false;
                     });
@@ -40,7 +45,7 @@ angular.module('virtoCommerce.returnModule')
                     valueType: "ShortText"
                 },
                 {
-                    name: 'order.number',
+                    name: 'orderNumber',
                     isReadOnly: true,
                     title: "return.blades.return-details.labels.orderNumber",
                     valueType: "ShortText"
@@ -140,7 +145,7 @@ angular.module('virtoCommerce.returnModule')
             };
 
             blade.openCustomerDetails = () => {
-                members.get({ id: blade.currentEntity.order.customerId }, (member) => {
+                members.get({ id: blade.currentEntity.customerId }, (member) => {
                     if (member && member.id) {
                         showCustomerDetailBlade(member);
                     }

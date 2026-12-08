@@ -41,14 +41,14 @@
         :title="$t('RETURNS.PAGES.LIST.COLUMNS.ORDER_NUMBER')"
         mobile-role="field"
       >
-        <template #body="{ data: r }">{{ r.order?.number }}</template>
+        <template #body="{ data: r }">{{ r.orderNumber ?? r.order?.number }}</template>
       </VcColumn>
       <VcColumn
         id="customerName"
         :title="$t('RETURNS.PAGES.LIST.COLUMNS.CUSTOMER')"
         mobile-role="field"
       >
-        <template #body="{ data: r }">{{ r.order?.customerName }}</template>
+        <template #body="{ data: r }">{{ r.customerName ?? r.order?.customerName }}</template>
       </VcColumn>
       <VcColumn
         id="organizationName"

@@ -24,7 +24,7 @@
           </VcCol>
           <VcCol>
             <VcInput
-              :model-value="item.order?.number"
+              :model-value="item.orderNumber ?? item.order?.number"
               :label="$t('RETURNS.PAGES.DETAILS.FIELDS.ORDER_NUMBER')"
               disabled
             />
@@ -62,9 +62,9 @@
             <div class="returns-link-field">
               <VcLabel>{{ $t("RETURNS.PAGES.DETAILS.FIELDS.CUSTOMER") }}</VcLabel>
               <VcLink
-                v-if="item.order?.customerName"
+                v-if="customerName"
                 @click="openCustomer"
-                >{{ item.order.customerName }}</VcLink
+                >{{ customerName }}</VcLink
               >
               <span v-else>—</span>
             </div>
@@ -262,10 +262,13 @@ const openCreator = () =>
     return user?.memberId ? getMember(user.memberId) : undefined;
   });
 
+// the return's own copy first: the order comes only to those who may read orders
+const customerName = computed(() => item.value.customerName ?? item.value.order?.customerName);
+
 // the order's customer is a user id (storefront) or a contact id (created in the admin)
 const openCustomer = () =>
   openMember(() => {
-    const id = item.value.order!.customerId!;
+    const id = (item.value.customerId ?? item.value.order?.customerId)!;
     return getMemberByUserId(id).catch(() => getMember(id));
   });
 

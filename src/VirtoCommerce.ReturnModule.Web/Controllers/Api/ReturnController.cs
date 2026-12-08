@@ -7,17 +7,22 @@ using Microsoft.AspNetCore.Mvc;
 using VirtoCommerce.OrdersModule.Core.Model;
 using VirtoCommerce.OrdersModule.Core.Services;
 using VirtoCommerce.Platform.Core.Common;
+using VirtoCommerce.Platform.Core.Security;
 using VirtoCommerce.Platform.Core.Settings;
 using VirtoCommerce.ReturnModule.Core;
 using VirtoCommerce.ReturnModule.Core.Models;
 using VirtoCommerce.ReturnModule.Core.Models.Search;
 using VirtoCommerce.ReturnModule.Core.Services;
+using OrderPermissions = VirtoCommerce.OrdersModule.Core.ModuleConstants.Security.Permissions;
 
 namespace VirtoCommerce.ReturnModule.Web.Controllers.Api
 {
     [Route("api/return")]
     public class ReturnController : Controller
     {
+        // One page of the returns list; a search is not an export.
+        protected virtual int MaxSearchTake => 100;
+
         private readonly IReturnSearchService _returnSearchService;
         private readonly IReturnService _returnService;
         private readonly IReturnFlowService _returnFlowService;
@@ -25,6 +30,7 @@ namespace VirtoCommerce.ReturnModule.Web.Controllers.Api
         private readonly IReturnQuantityService _quantityService;
         private readonly ICustomerOrderService _orderService;
         private readonly ISettingsManager _settingsManager;
+        private readonly ICustomerOrderDataProtectionService _orderDataProtectionService;
 
         public ReturnController(
             IReturnSearchService returnSearchService,
@@ -33,7 +39,8 @@ namespace VirtoCommerce.ReturnModule.Web.Controllers.Api
             IReturnStateProvider stateProvider,
             IReturnQuantityService quantityService,
             ICustomerOrderService orderService,
-            ISettingsManager settingsManager)
+            ISettingsManager settingsManager,
+            ICustomerOrderDataProtectionService orderDataProtectionService)
         {
             _returnSearchService = returnSearchService;
             _returnService = returnService;
@@ -42,6 +49,7 @@ namespace VirtoCommerce.ReturnModule.Web.Controllers.Api
             _quantityService = quantityService;
             _orderService = orderService;
             _settingsManager = settingsManager;
+            _orderDataProtectionService = orderDataProtectionService;
         }
 
         /// <summary>
@@ -52,7 +60,20 @@ namespace VirtoCommerce.ReturnModule.Web.Controllers.Api
         [Authorize(ModuleConstants.Security.Permissions.Read)]
         public async Task<ActionResult<Return>> SearchReturns([FromBody] ReturnSearchCriteria criteria)
         {
-            var result = await _returnSearchService.SearchNoCloneAsync(criteria);
+            if (criteria == null)
+            {
+                return BadRequest();
+            }
+
+            // Without a response group the search used to embed each return's order; now it has to be asked for.
+            var withOrders = EnumUtility.SafeParseFlags(criteria.ResponseGroup, ReturnResponseGroup.None).HasFlag(ReturnResponseGroup.WithOrders);
+            criteria.ResponseGroup = ReturnResponseGroup.None.ToString();
+            criteria.Take = Math.Clamp(criteria.Take, 0, MaxSearchTake);
+
+            // Cloned: the prices the caller may not read are cleared on what is returned.
+            var result = await _returnSearchService.SearchAsync(criteria, clone: true);
+            await ReduceDetailsForCurrentUser(result.Results, withOrders);
+
             return Ok(result);
         }
 
@@ -64,14 +85,16 @@ namespace VirtoCommerce.ReturnModule.Web.Controllers.Api
         [Authorize(ModuleConstants.Security.Permissions.Read)]
         public async Task<ActionResult<Return>> GetReturnById(string id)
         {
-            var result = await _returnService.GetByIdAsync(id);
+            var result = await _returnService.GetByIdAsync(id, ReturnResponseGroup.None.ToString());
 
             if (result == null)
             {
                 return NotFound();
             }
 
-            var availableQuantities = await GetAvailableQuantitiesAsync(result.Order, id);
+            var order = string.IsNullOrEmpty(result.OrderId) ? null : await _orderService.GetNoCloneAsync(result.OrderId);
+            var availableQuantities = await GetAvailableQuantitiesAsync(order, id);
+            await ReduceDetailsForCurrentUser([result], withOrders: true);
 
             foreach (var lineItem in result.LineItems)
             {
@@ -135,7 +158,19 @@ namespace VirtoCommerce.ReturnModule.Web.Controllers.Api
             if (errors.Count == 0)
             {
                 KeepDecisions(orderReturn, storedReturn);
-                errors.AddRange(await ValidateReturn(orderReturn, storedReturn));
+                KeepStoredSnapshots(orderReturn, storedReturn);
+
+                // Again with the order lines as stored: a line posted on another order line must not make room
+                // for a second line on its own.
+                errors.AddRange(ValidateLines(orderReturn));
+            }
+
+            if (errors.Count == 0)
+            {
+                // The order as stored, not as posted: the body could carry any quantities it likes.
+                var order = string.IsNullOrEmpty(orderReturn.OrderId) ? null : await _orderService.GetNoCloneAsync(orderReturn.OrderId);
+                await KeepPricesForCurrentUser(orderReturn, storedReturn, order);
+                errors.AddRange(ValidateReturn(orderReturn, storedReturn, await GetAvailableQuantitiesAsync(order, orderReturn.Id)));
             }
 
             if (errors.Count > 0)
@@ -246,12 +281,8 @@ namespace VirtoCommerce.ReturnModule.Web.Controllers.Api
             }
         }
 
-        private async Task<IEnumerable<string>> ValidateReturn(Return orderReturn, Return storedReturn)
+        private IEnumerable<string> ValidateReturn(Return orderReturn, Return storedReturn, Dictionary<string, int> availableQuantities)
         {
-            // The order as stored, not as posted: the body could carry any quantities it likes.
-            var order = string.IsNullOrEmpty(orderReturn.OrderId) ? null : await _orderService.GetNoCloneAsync(orderReturn.OrderId);
-            var availableQuantities = await GetAvailableQuantitiesAsync(order, orderReturn.Id);
-
             return orderReturn.LineItems
                 .Where(item => item.Quantity < 1 ||
                                GetMeasuredQuantity(orderReturn, storedReturn, item) > availableQuantities.GetValueOrDefault(item.OrderLineItemId ?? string.Empty))
@@ -369,6 +400,108 @@ namespace VirtoCommerce.ReturnModule.Web.Controllers.Api
                 lineItem.ApprovedQuantity = storedLineItem?.ApprovedQuantity ?? 0;
                 lineItem.RejectReason = storedLineItem?.RejectReason;
                 lineItem.ItemState = storedLineItem?.ItemState;
+            }
+        }
+
+        // A return shows what an order shows: the order only to those who may read orders, through the
+        // Orders module's data protection, and a line's price only to those who may read that order's prices.
+        protected virtual async Task ReduceDetailsForCurrentUser(IList<Return> returns, bool withOrders)
+        {
+            if (returns.IsNullOrEmpty())
+            {
+                return;
+            }
+
+            var orderIds = returns.Select(x => x.OrderId).Where(x => !string.IsNullOrEmpty(x)).Distinct().ToList();
+            var ordersById = orderIds.Count == 0
+                ? new Dictionary<string, CustomerOrder>(StringComparer.OrdinalIgnoreCase)
+                : (await _orderDataProtectionService.GetAsync(orderIds)).ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
+            var canReadOrders = withOrders && CanReadOrders();
+
+            foreach (var orderReturn in returns)
+            {
+                var order = ordersById.GetValueOrDefault(orderReturn.OrderId ?? string.Empty);
+
+                if (!await CanReadPrices(orderReturn, order))
+                {
+                    foreach (var lineItem in orderReturn.LineItems ?? [])
+                    {
+                        lineItem.Price = 0;
+                    }
+                }
+
+                orderReturn.Order = canReadOrders ? order : null;
+            }
+        }
+
+        protected virtual bool CanReadOrders()
+        {
+            return User.HasGlobalPermission(OrderPermissions.Read);
+        }
+
+        // A return whose order is gone is judged as an order of its store would be.
+        protected virtual Task<bool> CanReadPrices(Return orderReturn, CustomerOrder order)
+        {
+            if (order == null)
+            {
+                order = AbstractTypeFactory<CustomerOrder>.TryCreateInstance();
+                order.Id = orderReturn.OrderId;
+                order.StoreId = orderReturn.StoreId;
+            }
+
+            return _orderDataProtectionService.CanReadPricesAsync(order);
+        }
+
+        // What a return was raised for is fixed once it exists: its order, its number, and for each line the
+        // order line and product it returns. An edit changes what is asked, not what it is asked about.
+        // A new return is numbered by the save and takes its order number from the order.
+        private static void KeepStoredSnapshots(Return orderReturn, Return storedReturn)
+        {
+            orderReturn.Number = storedReturn?.Number;
+            orderReturn.OrderNumber = storedReturn?.OrderNumber;
+
+            if (storedReturn == null)
+            {
+                return;
+            }
+
+            orderReturn.OrderId = storedReturn.OrderId;
+
+            foreach (var lineItem in orderReturn.LineItems)
+            {
+                var storedLineItem = storedReturn.LineItems.FirstOrDefault(x => x.Id.EqualsIgnoreCase(lineItem.Id));
+
+                if (storedLineItem == null)
+                {
+                    continue;
+                }
+
+                lineItem.OrderLineItemId = storedLineItem.OrderLineItemId;
+                lineItem.ProductId = storedLineItem.ProductId;
+                lineItem.Sku = storedLineItem.Sku;
+                lineItem.OrderedQuantity = storedLineItem.OrderedQuantity;
+            }
+        }
+
+        // A decided line keeps the price it was decided at. A caller who cannot read the order's prices was
+        // sent none, so what they post is not a price: a stored line keeps its own, and a new one is left
+        // for the save to take from the order.
+        private async Task KeepPricesForCurrentUser(Return orderReturn, Return storedReturn, CustomerOrder order)
+        {
+            var canReadPrices = await CanReadPrices(orderReturn, order);
+
+            foreach (var lineItem in orderReturn.LineItems)
+            {
+                var storedLineItem = storedReturn?.LineItems.FirstOrDefault(x => x.Id.EqualsIgnoreCase(lineItem.Id));
+
+                if (storedLineItem == null)
+                {
+                    lineItem.Price = canReadPrices ? lineItem.Price : 0;
+                }
+                else if (!canReadPrices || _stateProvider.IsDecided(storedLineItem))
+                {
+                    lineItem.Price = storedLineItem.Price;
+                }
             }
         }
     }
